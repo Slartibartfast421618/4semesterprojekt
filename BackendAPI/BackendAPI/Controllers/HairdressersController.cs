@@ -17,11 +17,6 @@ namespace BackendAPI.Controllers
         private readonly IGeocodingService _geocodingService;
         private readonly ITreatmentService _treatmentService;
 
-        /* used to control how many usage of the GetCoordinats endpoint at the time
-         * and delay between usage*/
-        private static readonly SemaphoreSlim _semaphore = new SemaphoreSlim(1, 1); // only one instanse
-        private static DateTime _lastCall = DateTime.MinValue;
-
         public HairdressersController(MaMaDbContext context, 
             IGeocodingService geocodingService, 
             ITreatmentService treatmentService)
@@ -39,64 +34,66 @@ namespace BackendAPI.Controllers
             return addressToCoordinates;
         }
 
-        // Get All Hairdressers in the DB
-        [HttpGet , Route("AllHairdressers")]
-        public async Task <ActionResult<IEnumerable<HairdresserDTO>>> GetAllHairdressers()
+        // Get all hairdressers or ?address=... will return hairdressers close to the address 
+        [HttpGet]
+        public async Task<ActionResult<SearchDTO>> GetCoordinatsHairdressersTreatments([FromQuery] string? address)
         {
-            List<Hairdresser> hairdressers = await _context.Hairdressers.ToListAsync();
-            List<HairdresserDTO> hairdressersDTO = hairdressers.Select(x => new HairdresserDTO
+            try
             {
-                ID = x.ID , SalonName = x.SalonName, Website = x.Website, Lat = x.Lat , Lng = x.Lng
-            }).ToList();
-            return Ok(hairdressersDTO);
-        }
+                List<Hairdresser> hairdressers = new();
+                CoordinatesDTO? coordinats = new();
 
-        // Get coordinates, hairdressers, treatments(+ price)  
-        [HttpPost , Route("Search")]
-        public async Task<SearchDTO> GetCoordinatsHairdressersTreatments([FromQuery] string address)
-        {
-            // convert address to coodinats
-            CoordinatesDTO coordinats = await Coordinats(address);
+                if (!string.IsNullOrEmpty(address)) // return hairdressers within 10km of the address
+                {
+                    // convert address to coodinats
+                    coordinats = await Coordinats(address);
 
-            // get hairdressers for DB
-            //// get within 10 km radius from input address 
-            List<Hairdresser> hairdressers = new();
-            if (double.TryParse(coordinats.Lat, CultureInfo.InvariantCulture , out double latitude) && 
-                double.TryParse(coordinats.Lng, CultureInfo.InvariantCulture , out double longtitude))
-            {
-                hairdressers = await _context.Hairdressers.FromSqlRaw(@"
-                    SELECT * FROM ""Hairdressers""
-                    WHERE ST_DWithin(   geography(ST_MakePoint(""Lng"", ""Lat"")),
-                                        geography(ST_MakePoint({0}, {1})),
-                    {2} * 1000)", longtitude, latitude, 10).ToListAsync();
-            }
-            else
-            {
-                // Get all hairdressers, så the list is full - TEMPORARY
-                    // not a good solution with a database with many datapoints 
-                hairdressers = await _context.Hairdressers.ToListAsync();
-                // alternative 
-                //hairdressers = null; 
-            }
+                    if (coordinats == null)
+                    {
+                        return BadRequest("Address could not be converted to coordinates.");
+                    }
 
-            // convert List<Hairdresser> to List<HairdresserWithTreatmentDTO> and get tratments + prices           
-            List<HairdresserWithTreatmentsDTO> hairdressersWithTreatmentsDTOs = hairdressers.Select(x => new HairdresserWithTreatmentsDTO
+                    if (!double.TryParse(coordinats.Lat, CultureInfo.InvariantCulture, out double latitude) ||
+                        !double.TryParse(coordinats.Lng, CultureInfo.InvariantCulture, out double longtitude))
+                    {
+                        return BadRequest("Unable to convert address to valid coordinates.");
+                    }
+                    
+                    hairdressers = await _context.Hairdressers.FromSqlRaw(@"
+                        SELECT * FROM ""Hairdressers""
+                        WHERE ST_DWithin(   geography(ST_MakePoint(""Lng"", ""Lat"")),
+                                            geography(ST_MakePoint({0}, {1})), {2} * 1000)", 
+                                            longtitude, latitude, 10).ToListAsync();
+                }
+                else
+                {
+                    hairdressers = await _context.Hairdressers.ToListAsync(); // get all 
+                }
+
+                // convert List<Hairdresser> to List<HairdresserWithTreatmentDTO> and get tratments + prices           
+                var hairdressersWithTreatmentsDTOs = hairdressers.Select(x => new HairdresserWithTreatmentsDTO
                 {
                     ID = x.ID,
                     SalonName = x.SalonName,
                     Website = x.Website,
                     Lat = x.Lat,
                     Lng = x.Lng,
-                    // get treatments and prices - needs to be able to scrape internet directly or a new DB to hold the data 
+                    // get treatments and prices  
                     //// for now - dummy randomized data -> long term being able to scrape or get the apropriate data from the db (if saved)
                     Treatments = _treatmentService.GetRandomDummyTreatments()
                 }).ToList();
 
-            return new SearchDTO
+                // convert List<Hairdresser> to List<HairdresserWithTreatmentDTO> and get treatments + prices           
+                return Ok(new SearchDTO
+                {
+                    coordinates = coordinats,
+                    hairdressers = hairdressersWithTreatmentsDTOs
+                });
+            }
+            catch (Exception ex)
             {
-                coordinates = coordinats, 
-                hairdressers = hairdressersWithTreatmentsDTOs
-            }; 
+                return StatusCode(500, "An unexpected error occurred."); //internal server error
+            }
         }
 
         // Add hairdressers to DB
