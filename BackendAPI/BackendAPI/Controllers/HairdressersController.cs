@@ -31,6 +31,14 @@ namespace BackendAPI.Controllers
             _treatmentService = treatmentService;
         }
 
+        // Method Get coordinates for address input 
+        private async Task<CoordinatesDTO> Coordinats (string address)
+        {
+            CoordinatesDTO addressToCoordinates = await _geocodingService.GetCoordinatesAsync(address);
+
+            return addressToCoordinates;
+        }
+
         // Get All Hairdressers in the DB
         [HttpGet , Route("AllHairdressers")]
         public async Task <ActionResult<IEnumerable<HairdresserDTO>>> GetAllHairdressers()
@@ -41,31 +49,6 @@ namespace BackendAPI.Controllers
                 ID = x.ID , SalonName = x.SalonName, Website = x.Website, Lat = x.Lat , Lng = x.Lng
             }).ToList();
             return Ok(hairdressersDTO);
-        }
-
-        // Get coordinates for address input 
-        [HttpPost , Route("getCoordinates")]
-        public async Task<CoordinatesDTO> Coordinats ([FromQuery] string address)
-        {
-            await _semaphore.WaitAsync();
-            try
-            {
-                var timeSinceLastCall = DateTime.UtcNow - _lastCall;
-                if (timeSinceLastCall < TimeSpan.FromSeconds(1))
-                {
-                    await Task.Delay(TimeSpan.FromSeconds(1) - timeSinceLastCall);
-                }
-
-                CoordinatesDTO addressToCoordinates = await _geocodingService.GetCoordinatesAsync(address);
-
-                _lastCall = DateTime.UtcNow;
-
-                return addressToCoordinates;
-            }
-            finally
-            {
-                _semaphore.Release();
-            }
         }
 
         // Get coordinates, hairdressers, treatments(+ price)  
